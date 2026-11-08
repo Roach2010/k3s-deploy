@@ -106,7 +106,131 @@ Headscale coordinates Tailscale clients; deploying it does not automatically
 give remote clients access to the LAN or Kubernetes networks. That requires
 a separately configured subnet router and an appropriate policy.
 
-## 4. Deployment and Verification
+## 4. Flint 4 as a Headscale Subnet Router
+
+The first network to expose is the Homelab VLAN, `192.168.60.0/24`. The
+Headscale policy grants users `roach@` and `minij@` access to this subnet; it
+does not grant access to the other LAN ranges. Keep this grant narrow when
+adding users to the tailnet. Headscale route advertisement and route approval
+are separate from this policy grant.
+
+The Flint 4 supports Tailscale, but its documented web setup joins Tailscale's
+hosted control service and does not expose a custom Headscale server field.
+Joining this Headscale instance requires the Tailscale CLI and custom
+`--login-server=https://headscale.compvirt.com` configuration. Check the
+router firmware and Tailscale version before changing its configuration; the
+custom-server setup is outside the normal GL.iNet web workflow and may need
+reapplying after firmware or Tailscale changes.
+
+Current router pre-check: Flint 4 firmware `4.9.2`; Tailscale `1.92.5-1`
+is enabled and waiting for the bind step. Do not use the bind link, which is
+the documented enrollment flow for Tailscale's hosted service. The live
+`/usr/bin/gl_tailscale` contains the expected standard `tailscale up` command.
+GL.iNet's community UCI extension for custom control servers was verified on
+Flint 2 firmware `4.9.0` with the same Tailscale client version, not this Flint
+4 firmware. The read-only checks against `/rom/usr/bin/gl_tailscale` found
+exactly one expected command and one insertion point, so the community
+installer's structural preflight passed on this router. After installing the
+extension, verify its shell syntax and that both helper functions and the
+replacement call are present:
+
+```bash
+sh -n /usr/bin/gl_tailscale
+grep -n -E '^run_tailscale_(command|up)\(\)|run_tailscale_up \$param' /usr/bin/gl_tailscale
+```
+
+With no existing custom arguments, persist only the Headscale URL and router
+hostname in UCI. Keep the one-time auth key out of UCI:
+
+```sh
+uci -q delete tailscale.settings.extra_up_args
+uci add_list tailscale.settings.extra_up_args='--login-server=https://headscale.compvirt.com'
+uci add_list tailscale.settings.extra_up_args='--hostname=nimda-gw-flint4'
+uci commit tailscale
+uci show tailscale | grep extra_up_args
+```
+
+Register the router from its LAN SSH session. Read the one-time key without
+echoing it into the terminal, use it only for this command, then unset it. The
+key is not saved in the persistent UCI arguments:
+
+```sh
+printf 'Paste the one-time Headscale key: '
+stty -echo
+read -r HEADSCALE_AUTH_KEY
+stty echo
+printf '\n'
+/usr/sbin/tailscale up --reset --accept-routes --accept-dns=false \\
+  --login-server=https://headscale.compvirt.com \\
+  --hostname=nimda-gw-flint4 \\
+  --auth-key="$HEADSCALE_AUTH_KEY" --force-reauth --timeout=30s
+unset HEADSCALE_AUTH_KEY
+/usr/bin/gl_tailscale restart
+sleep 5
+tailscale status
+```
+
+After the Flint appears online in Headscale, advertise only the Homelab VLAN.
+Persist the exact route as an extra `up` argument, restart the GL.iNet wrapper,
+and inspect the route before approving it:
+
+```sh
+uci -q del_list tailscale.settings.extra_up_args='--advertise-routes=192.168.60.0/24'
+uci add_list tailscale.settings.extra_up_args='--advertise-routes=192.168.60.0/24'
+uci commit tailscale
+/usr/bin/gl_tailscale restart
+sleep 5
+tailscale status
+```
+
+From the Ansible machine, check the route Headscale received:
+
+```bash
+kubectl exec -n headscale deployment/headscale -c headscale -- headscale nodes list-routes
+```
+
+Approve only `192.168.60.0/24` for the Flint node after confirming its identifier.
+Headscale subnet routes require both advertisement by the router and approval
+on the control server. Android, iOS, Windows and macOS clients accept approved
+routes by default. Linux clients must enable route acceptance before use:
+
+```bash
+sudo tailscale set --accept-routes=true
+ip route get 192.168.60.11
+ping -c 3 192.168.60.11
+```
+
+```bash
+kubectl exec -n headscale deployment/headscale -c headscale -- \\
+  headscale nodes approve-routes --identifier <NODE_ID> --routes 192.168.60.0/24
+kubectl exec -n headscale deployment/headscale -c headscale -- headscale nodes list-routes
+```
+
+This procedure is being verified step by step. The policy syntax check passed,
+and the Flint wrapper syntax check passed after installing the UCI extension.
+From the `ansible/` directory, deploy the grant before advertising or approving
+the Homelab route:
+
+```bash
+ansible-playbook playbooks/applications/headscale.yml --syntax-check
+ansible-playbook playbooks/applications/headscale.yml
+```
+
+Do not advertise or approve the Homelab route until the Flint is registered to
+this Headscale server and the policy change has been deployed. When advertising
+the route, approve only `192.168.60.0/24`; do not advertise the other VLANs or
+an exit route unless those are separately intended.
+
+Register the Flint as user `roach` with a single-use, one-hour pre-auth key.
+First find the numeric user ID, then create the key; Headscale prints the secret
+once, so keep it out of chat, logs and source control:
+
+```bash
+kubectl exec -n headscale deployment/headscale -c headscale -- headscale users list
+kubectl exec -n headscale deployment/headscale -c headscale -- headscale preauthkeys create --user <USER_ID> --expiration 1h
+```
+
+## 5. Deployment and Verification
 
 From the repository root, with the existing Ansible environment activated,
 enter `ansible/`, generate a 32-character Headplane session secret, and save it
@@ -182,7 +306,7 @@ Kubernetes Secret; the generated API key is not stored by Ansible.
 Test HTTPS from outside your LAN as well as inside. A valid certificate and
 healthy pod do not by themselves prove public routing or client registration.
 
-## 5. Registering Devices
+## 6. Registering Devices
 
 Use Tailscale clients version 1.80.0 or newer. Create a user once, then list users:
 
@@ -209,7 +333,7 @@ Register a second device under the same user and test communication between
 their tailnet addresses. Users and auth keys are deliberately not recreated on
 each Ansible run. Use the CLI through `kubectl exec`; no public admin UI is installed.
 
-## 6. Backups and Recovery
+## 7. Backups and Recovery
 
 Back up the complete `/var/lib/headscale` volume, including the SQLite database
 and Noise private key, using a consistent database backup or a snapshot taken
