@@ -1,6 +1,6 @@
-# Deploying k3s on Fedora CoreOS via VMware vSphere (`govc`)
+# Deploying k3s on Fedora CoreOS via standalone VMware ESXi (`govc`)
 
-This repository provides an automated pipeline to spin up a lightweight, production-grade Kubernetes cluster using **k3s** on **Fedora CoreOS (FCOS)** nodes running inside VMware ESXi/vSphere. 
+This repository provides an automated pipeline to spin up a lightweight Kubernetes cluster using **k3s** on **Fedora CoreOS (FCOS)** VMs managed directly by a standalone VMware ESXi host.
 
 If you already know your way around Linux (`systemctl`, `journalctl`, system networking, and shell scripting) but are stepping into Kubernetes for the first time, this guide will walk you through how the infrastructure works under the hood, how to deploy your first cluster, and how to operate it.
 
@@ -8,7 +8,7 @@ If you already know your way around Linux (`systemctl`, `journalctl`, system net
 
 ## 1. Core Architecture & Concepts
 
-Before running scripts, it helps to understand what is happening under the hood. Kubernetes is a distributed system, and this repository automates the OS-level provisioning and node bootstrapping. Once the nodes are ready, Ansible installs the cluster services: MetalLB, the Synology and NFS CSI drivers, cert-manager, the Cloudflare API token Secret, and Let's Encrypt ClusterIssuers. Separate application playbooks deploy workloads such as AdGuard Home, Emby, and Headscale after those services are ready.
+Before running scripts, it helps to understand what is happening under the hood. Kubernetes is a distributed system, and this repository automates the OS-level provisioning and node bootstrapping. Once the nodes are ready, Ansible installs the cluster services: MetalLB, the Synology and NFS CSI drivers, cert-manager, the Cloudflare API token Secret, and Let's Encrypt ClusterIssuers. Separate application playbooks deploy workloads such as AdGuard Home, Audiobookshelf, Emby, and Headscale after those services are ready.
 
 ```
 +-----------------------------------------------------------------------------------+
@@ -32,7 +32,7 @@ Before running scripts, it helps to understand what is happening under the hood.
                                               |
                                               v
 +-----------------------------------------------------------------------------------+
-|                                 VMware vSphere                                    |
+|                              Standalone VMware ESXi                               |
 |                                                                                   |
 |  +------------------------------------++---------------------------------------+  |
 |  |       Control-Plane Node(s)        ||             Worker Node(s)            |  |
@@ -49,7 +49,7 @@ Before running scripts, it helps to understand what is happening under the hood.
 
 *   **Fedora CoreOS (FCOS)**: An immutable, minimal host operating system optimized for running containerized workloads. It uses `rpm-ostree` instead of traditional package managers like `dnf` or `apt`.
 *   **Ignition & Butane**: FCOS does not use traditional installers or Cloud-Init. Instead, **Ignition** reads a JSON configuration file on *first boot only* to write files, systemd units, and SSH keys. **Butane** is the human-readable YAML tool used to compile these Ignition JSON files.
-*   **`govc`**: The official VMware CLI tool used to communicate with vCenter/ESXi to import virtual machines, attach NICs, assign datastores, and inject Ignition metadata into `guestinfo`.
+*   **`govc`**: The VMware CLI used to communicate directly with the ESXi host to import VMs, map their network, select a datastore, and inject Ignition metadata into `guestinfo`.
 *   **k3s**: A lightweight Kubernetes distribution packaged as a single binary. 
     *   **Control Plane (`k3s server`)**: Hosts the API server, scheduler, controller manager, and datastore (SQLite or Etcd).
     *   **Worker (`k3s agent`)**: Runs the `kubelet` and container runtime to execute your workload containers.
@@ -78,8 +78,9 @@ Before running scripts, it helps to understand what is happening under the hood.
 │   │   ├── bootstrap-cluster.yml # Installs cluster services
 │   │   ├── test-kubernetes.yml
 │   │   └── applications/
-│   │       ├── emby.yml      # Emby application deployment
-│   │       └── headscale.yml  # Headscale application deployment
+│   │       ├── audiobookshelf.yml # Audiobookshelf application deployment
+│   │       ├── emby.yml          # Emby application deployment
+│   │       └── headscale.yml     # Headscale application deployment
 │   └── roles/
 │       ├── synology_csi/      # Synology SAN Manager iSCSI CSI driver
 │       ├── nfs_csi/           # Versioned NFS CSI manifests and readiness checks
@@ -88,7 +89,8 @@ Before running scripts, it helps to understand what is happening under the hood.
 │       ├── cluster_issuer/    # Let's Encrypt staging and production issuers
 │       ├── certificate_test/
 │       ├── emby/             # StatefulSet, iSCSI config, NFS media, and local HTTPS
-│       └── headscale/         # Headscale, persistent data, and HTTPS proxy
+│       ├── audiobookshelf/   # StatefulSet, iSCSI data, and NFS library
+│       └── headscale/        # Headscale, persistent data, and HTTPS proxy
 ├── .gitignore                 # Prevents secrets, cache, and rendered output from hitting Git
 ├── rendered/                  # Transient output directory for compiled .ign files (Git-ignored)
 └── ova/                       # Local cache directory for downloaded FCOS binaries (Git-ignored)
@@ -123,8 +125,8 @@ helm diff version
 If it is already installed, use `helm plugin update diff`. Helm is used for cert-manager; the NFS CSI role applies Kubernetes manifests directly.
 
 ### Infrastructure Requirements
-*   An active vCenter account with permissions to deploy VMs and access Datastores.
-*   A vSphere Portgroup with **DHCP enabled** (you can assign static DHCP reservations via MAC address during deployment).
+*   A reachable standalone ESXi host with an account allowed to deploy and configure VMs.
+*   An existing datastore and port group on that host. DHCP is recommended; control-plane scripts can pause for MAC reservations.
 *   An SSH key pair for accessing your nodes.
 
 ---
@@ -141,17 +143,17 @@ Open `deploy.env` in your text editor and configure your environment settings:
 
 | Variable | Description |
 | :--- | :--- |
-| `GOVC_URL` | vCenter hostname or IP address. |
-| `GOVC_USERNAME` | vCenter administrator or provisioning user. |
-| `GOVC_PASSWORD` | vCenter password. |
-| `GOVC_INSECURE` | Set to `true` if your vCenter uses a self-signed TLS certificate. |
-| `DS_CLUSTER` | Name of your vSphere Datastore Cluster / StoragePod. |
-| `NETWORK` | vSphere Portgroup to attach the node NIC. |
+| `GOVC_URL` | Direct ESXi API URL, e.g. `https://esxi01.example.lan/sdk` or `https://192.168.1.20/sdk`. |
+| `GOVC_USERNAME` | ESXi user with VM, datastore, and network permissions. |
+| `GOVC_PASSWORD` | ESXi account password. |
+| `GOVC_INSECURE` | Set to `true` only if ESXi uses a self-signed TLS certificate. |
+| `DATASTORE` | Existing datastore name on this ESXi host. |
+| `NETWORK` | Existing ESXi port group name to attach to each VM. |
 | `FCOS_STREAM` | Release channel (`stable`, `testing`, or `next`). Defaults to `stable`. |
 | `FCOS_OVA` | *(Optional)* Absolute path to an OVA file on disk if you want to bypass dynamic downloads. |
 | `WORKER_CPUS` | Optional default worker vCPU count; blank preserves the OVA default. |
 | `WORKER_MEMORY_MB` | Optional default worker memory in MiB; blank preserves the OVA default. |
-| `VM_FOLDER` | vCenter VM inventory folder path (e.g., `/Datacenter/vm/k3s`). |
+| `VM_FOLDER` | Optional inventory folder. Leave blank for the ESXi default VM folder. |
 | `DOMAIN_SUFFIX` | Domain name appended to hostnames (e.g., `cluster.local`). |
 | `SSH_PUBLIC_KEY_1` | Your SSH public key (added to the `core` user on the node). |
 | `K3S_TOKEN` | A secret shared key you create for joining nodes to the cluster. |
@@ -169,6 +171,21 @@ Open `deploy.env` in your text editor and configure your environment settings:
 | `K3S_VERSION` | Exact release tag of k3s (e.g., `v1.30.4+k3s1`). |
 | `CLUSTER_CIDR` | Internal IP space reserved for Pods (e.g., `10.42.0.0/16`). |
 | `SERVICE_CIDR` | Internal IP space reserved for Services (e.g., `10.43.0.0/16`). |
+
+Before deploying, verify the ESXi connection and placement values:
+
+```bash
+set -a
+source ./deploy.env
+set +a
+govc about
+govc datastore.info "$DATASTORE"
+govc ls /ha-datacenter/network
+```
+
+`govc about` should report the ESXi host. Confirm that the datastore and
+port-group names exist on that same host. The [govc documentation](https://github.com/vmware/govmomi/blob/main/govc/README.md)
+supports direct ESXi URLs; the URL path defaults to `/sdk` if omitted.
 
 Cluster service settings live separately in `ansible/inventory/group_vars/all/vars.yml`:
 
@@ -215,7 +232,7 @@ suggests the *correct* IP for that specific node (`CP1_IP`,
 ./deploy-controlplane.sh k3s-cp3 --join --wait-for-reservation --node 3
 ```
 
-The script will configure the vSphere VM, print its generated **MAC Address** alongside the IP to reserve for it, and pause. You can then add the MAC-to-IP reservation in your router or DHCP server before pressing **Enter** to power on the VM.
+The script imports the VM directly to standalone ESXi, prints its generated **MAC Address** alongside the IP to reserve for it, and pauses. You can then add the MAC-to-IP reservation in your router or DHCP server before pressing **Enter** to power on the VM.
 
 Worker nodes are always plain DHCP with no fixed-IP option - `deploy-worker.sh` doesn't have a `--wait-for-reservation` flag.
 
@@ -333,7 +350,7 @@ applies it with `govc vm.change` while the imported VM is powered off.
 
 These options apply to new worker VMs. They do not resize existing nodes or
 change control-plane sizing. `inject-worker.sh` only injects configuration;
-size an existing VM separately in vSphere before booting it.
+size an existing VM separately on ESXi before booting it.
 
 After a worker joins, inspect the resources reported to Kubernetes:
 
@@ -350,7 +367,7 @@ configured separately in application manifests.
 `inject-controlplane.sh` and `inject-worker.sh` do the same Butane
 rendering and Ignition compilation as the two scripts above, but skip
 every VM-*creation* step - no datastore selection, no import spec, no
-`govc import.ova`. Use these when the VM already exists in vSphere (e.g.
+`govc import.ova`. Use these when the VM already exists on ESXi (e.g.
 you imported it some other way) and you just need to (re-)inject its
 Ignition config:
 
@@ -748,6 +765,34 @@ maintenance commands.
 
 ---
 
+### Deploying Audiobookshelf
+
+Audiobookshelf runs as a single-replica StatefulSet. Its SQLite database and
+metadata use an app-specific Synology iSCSI claim, while the audiobook library
+is mounted read-only from a Synology NFS export. Traefik provides HTTPS ingress
+with a LAN-only allow-list by default.
+
+The role reads its independent NFS export path from the encrypted
+`audiobookshelf_library_nfs_share` Vault variable and creates a read-only
+claim. It sets the data PV
+reclaim policy to `Retain` and prints
+its name after the first deployment; save that name as
+`audiobookshelf_data_pv` in `inventory/group_vars/all/vars.yml` for
+reattachment after a claim deletion. Local DNS should resolve
+`audiobookshelf.<your-domain>` to the Traefik address.
+
+From `ansible/`, deploy with:
+
+```bash
+ansible-playbook playbooks/applications/audiobookshelf.yml
+```
+
+Open `https://audiobookshelf.<your-domain>` from an allowed LAN and create the
+first administrator. Add a library using `/audiobooks`. See the
+[Audiobookshelf role guide](ansible/roles/audiobookshelf/README.md) for the
+storage setup, deployment steps, verification and maintenance details.
+
+---
 ### Deploying Headscale
 
 Headscale is deployed separately from cluster bootstrap. Its role uses a
@@ -793,7 +838,7 @@ requirements, DNS, client registration, verification, and backup instructions.
 Because CoreOS uses `systemd` and standard Linux primitives, troubleshooting is straightforward.
 
 ### Monitoring First-Boot Initialization
-If you want to watch the node setup live, open the VM Console in vCenter immediately after deployment. The installation units write progress logs directly to the virtual console using standard systemd output formatting (`StandardOutput=journal+console`).
+If you want to watch the node setup live, open the VM Console on the ESXi host immediately after deployment. The installation units write progress logs directly to the virtual console using standard systemd output formatting (`StandardOutput=journal+console`).
 
 If a host appears stuck during provisioning, log into the host via SSH or console and inspect the installer service unit logs:
 

@@ -1,0 +1,55 @@
+---
+# Cleanly remove all K3s worker (agent) nodes.
+# Uses only "raw" tasks, so the nodes do not need Python.
+# Assumes inventory groups "server" and "agent".
+# Node names default to the inventory host name; set k3s_node_name to override.
+
+- name: Cordon all workers so pods cannot hop between them
+  hosts: agent
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  vars:
+    node: "{{ k3s_node_name | default(inventory_hostname) }}"
+  tasks:
+    - name: Cordon node
+      ansible.builtin.raw: /usr/local/bin/k3s kubectl cordon {{ node }}
+      delegate_to: "{{ groups['server'][0] }}"
+
+- name: Remove workers one at a time
+  hosts: agent
+  gather_facts: false
+  become: true
+  serial: 1
+  any_errors_fatal: true
+  vars:
+    node: "{{ k3s_node_name | default(inventory_hostname) }}"
+  tasks:
+    - name: Drain node
+      ansible.builtin.raw: >
+        /usr/local/bin/k3s kubectl drain {{ node }}
+        --ignore-daemonsets --delete-emptydir-data --timeout=5m
+      delegate_to: "{{ groups['server'][0] }}"
+
+    - name: Wait for volumes to detach from this node
+      ansible.builtin.raw: >
+        out=$(/usr/local/bin/k3s kubectl get volumeattachments
+        -o jsonpath='{range .items[*]}{.spec.nodeName}{"\n"}{end}')
+        && ! printf '%s\n' "$out" | grep -Fxq '{{ node }}'
+      delegate_to: "{{ groups['server'][0] }}"
+      register: detached
+      until: detached.rc == 0
+      retries: 30
+      delay: 10
+      changed_when: false
+
+    - name: Uninstall the K3s agent
+      ansible.builtin.raw: >
+        if [ -x /usr/local/bin/k3s-agent-uninstall.sh ];
+        then /usr/local/bin/k3s-agent-uninstall.sh;
+        else echo "uninstall script not found"; exit 1;
+        fi
+
+    - name: Delete the node object
+      ansible.builtin.raw: /usr/local/bin/k3s kubectl delete node {{ node }}
+      delegate_to: "{{ groups['server'][0] }}"
