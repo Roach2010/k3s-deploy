@@ -88,6 +88,28 @@
           metadata:
             name: "{{ emby_namespace }}"
 
+    - name: Inspect the existing Emby config claim
+      kubernetes.core.k8s_info:
+        api_version: v1
+        kind: PersistentVolumeClaim
+        namespace: "{{ emby_namespace }}"
+        name: "{{ emby_config_claim }}"
+      register: emby_existing_config_claim
+
+    - name: Ensure the config PV pin matches the existing claim
+      ansible.builtin.assert:
+        that:
+          - emby_existing_config_claim.resources[0].spec.volumeName == emby_config_pv
+        fail_msg: >-
+          The existing Emby config claim uses
+          {{ emby_existing_config_claim.resources[0].spec.volumeName }},
+          not {{ emby_config_pv }}. Keep the existing PV pin or resolve the claim
+          before changing it.
+      when:
+        - emby_config_pv | length > 0
+        - emby_existing_config_claim.resources | length == 1
+        - emby_existing_config_claim.resources[0].spec.volumeName | default('') | length > 0
+
     # A Retain volume keeps the UID of its deleted claim, so a new claim cannot
     # bind to it. Clear that reference on the volumes this role binds by name.
     - name: Inspect the retained volumes
@@ -150,20 +172,7 @@
     - name: Create Emby iSCSI config claim
       kubernetes.core.k8s:
         apply: true
-        definition:
-          apiVersion: v1
-          kind: PersistentVolumeClaim
-          metadata:
-            name: "{{ emby_config_claim }}"
-            namespace: "{{ emby_namespace }}"
-          spec:
-            accessModes: [ReadWriteOnce]
-            volumeMode: Filesystem
-            storageClassName: "{{ emby_config_storage_class }}"
-            volumeName: "{{ emby_config_pv }}"
-            resources:
-              requests:
-                storage: "{{ emby_config_storage_size }}"
+        template: config-pvc.yml.j2
 
 # Fails the task when the claim is not Bound within emby_wait_timeout.
 - name: Wait for the Emby media claim to bind

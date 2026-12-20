@@ -1,0 +1,18 @@
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ emby_config_claim | to_json }}
+  namespace: {{ emby_namespace | to_json }}
+spec:
+  accessModes: [ReadWriteOnce]
+  volumeMode: Filesystem
+  storageClassName: {{ emby_config_storage_class | to_json }}
+{% set existing_volume = (emby_existing_config_claim.resources | first | default({})).get('spec', {}).get('volumeName', '') %}
+{% set selected_volume = emby_config_pv if emby_config_pv | length > 0 else existing_volume %}
+{% if selected_volume | length > 0 %}
+  volumeName: {{ selected_volume | to_json }}
+{% endif %}
+  resources:
+    requests:
+      storage: {{ emby_config_storage_size | to_json }}
