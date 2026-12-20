@@ -1,6 +1,6 @@
 ---
 # Select a pinned official Emby image tag.
-emby_version: "4.10.1.0"
+emby_version: "4.10.3.0"
 emby_image: emby/embyserver
 emby_namespace: emby
 emby_hostname: "emby.{{ domain }}"
@@ -19,7 +19,7 @@ emby_media_nfs_server: "{{ synology_csi_dsm_host | default('') }}"
 # Set the private export path in inventory/group_vars/all/vault.yml.
 emby_media_nfs_share: ""
 emby_media_capacity: 10Ti
-emby_media_read_only: true
+emby_media_read_only: false
 # Numeric IDs with access to the NAS media files.
 emby_uid: "1024"
 emby_gid: "100"
