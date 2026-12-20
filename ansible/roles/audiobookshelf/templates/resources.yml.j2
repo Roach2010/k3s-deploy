@@ -1,0 +1,102 @@
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ audiobookshelf_name }}-headless
+  namespace: {{ audiobookshelf_namespace | to_json }}
+spec:
+  clusterIP: None
+  selector:
+    app: {{ audiobookshelf_name | to_json }}
+  ports:
+    - name: http
+      port: {{ audiobookshelf_port }}
+      targetPort: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ audiobookshelf_name }}
+  namespace: {{ audiobookshelf_namespace | to_json }}
+spec:
+  type: ClusterIP
+  selector:
+    app: {{ audiobookshelf_name | to_json }}
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ audiobookshelf_name }}
+  namespace: {{ audiobookshelf_namespace | to_json }}
+spec:
+  replicas: 1
+  serviceName: {{ audiobookshelf_name }}-headless
+  updateStrategy:
+    type: RollingUpdate
+  selector:
+    matchLabels:
+      app: {{ audiobookshelf_name | to_json }}
+  template:
+    metadata:
+      labels:
+        app: {{ audiobookshelf_name | to_json }}
+    spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: node-role.kubernetes.io/control-plane
+                    operator: DoesNotExist
+                  - key: node-role.kubernetes.io/master
+                    operator: DoesNotExist
+                  - key: node.kubernetes.io/exclude-from-external-load-balancers
+                    operator: DoesNotExist
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: audiobookshelf
+          image: {{ (audiobookshelf_image ~ ':' ~ audiobookshelf_version) | to_json }}
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: TZ
+              value: {{ audiobookshelf_timezone | to_json }}
+          ports:
+            - name: http
+              containerPort: {{ audiobookshelf_port }}
+              protocol: TCP
+          startupProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 10
+          resources: {{ audiobookshelf_resources | to_json }}
+          volumeMounts:
+            - name: data
+              mountPath: /config
+              subPath: config
+            - name: data
+              mountPath: /metadata
+              subPath: metadata
+{% if audiobookshelf_library_manage | bool %}
+            - name: library
+              mountPath: {{ audiobookshelf_library_path | to_json }}
+              readOnly: false
+{% endif %}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ audiobookshelf_data_claim | to_json }}
+{% if audiobookshelf_library_manage | bool %}
+        - name: library
+          persistentVolumeClaim:
+            claimName: {{ audiobookshelf_library_claim | to_json }}
+{% endif %}

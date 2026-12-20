@@ -1,0 +1,12 @@
+---
+- name: Deploy Audiobookshelf
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  module_defaults:
+    group/kubernetes.core.k8s:
+      kubeconfig: "{{ kubeconfig }}"
+
+  roles:
+    - audiobookshelf

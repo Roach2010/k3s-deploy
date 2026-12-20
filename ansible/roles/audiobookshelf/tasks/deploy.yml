@@ -1,0 +1,83 @@
+---
+- name: Configure Audiobookshelf ingress and TLS certificate
+  kubernetes.core.k8s:
+    kubeconfig: "{{ kubeconfig }}"
+    state: present
+    apply: true
+    definition: "{{ lookup('template', 'network.yml.j2') | from_yaml_all | list }}"
+
+- name: Wait for the Audiobookshelf TLS certificate
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ kubeconfig }}"
+    api_version: cert-manager.io/v1
+    kind: Certificate
+    namespace: "{{ audiobookshelf_namespace }}"
+    name: "{{ audiobookshelf_name }}-tls"
+    wait: true
+    wait_condition:
+      type: Ready
+      status: "True"
+    wait_timeout: "{{ audiobookshelf_wait_timeout }}"
+  when: not ansible_check_mode
+
+- name: Apply Audiobookshelf StatefulSet and Services
+  kubernetes.core.k8s:
+    kubeconfig: "{{ kubeconfig }}"
+    state: present
+    apply: true
+    definition: "{{ lookup('template', 'resources.yml.j2') | from_yaml_all | list }}"
+
+- name: Wait for the Audiobookshelf data claim
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ kubeconfig }}"
+    api_version: v1
+    kind: PersistentVolumeClaim
+    namespace: "{{ audiobookshelf_namespace }}"
+    name: "{{ audiobookshelf_data_claim }}"
+  register: audiobookshelf_bound_claim
+  until:
+    - audiobookshelf_bound_claim.resources | length == 1
+    - audiobookshelf_bound_claim.resources[0].status.phase | default('') == 'Bound'
+  retries: "{{ ((audiobookshelf_wait_timeout | int) / 5) | round(0, 'ceil') | int }}"
+  delay: 5
+  when: not ansible_check_mode
+
+- name: Set the Audiobookshelf PV reclaim policy to Retain
+  kubernetes.core.k8s:
+    kubeconfig: "{{ kubeconfig }}"
+    state: patched
+    definition:
+      apiVersion: v1
+      kind: PersistentVolume
+      metadata:
+        name: "{{ audiobookshelf_bound_claim.resources[0].spec.volumeName }}"
+      spec:
+        persistentVolumeReclaimPolicy: Retain
+  when: not ansible_check_mode
+
+- name: Show the Audiobookshelf PV pin
+  ansible.builtin.debug:
+    msg: >-
+      Pin the retained data PV by setting audiobookshelf_data_pv to
+      {{ audiobookshelf_bound_claim.resources[0].spec.volumeName }} in
+      inventory/group_vars/all/vars.yml.
+  when: not ansible_check_mode and audiobookshelf_data_pv | length == 0
+
+- name: Wait for the Audiobookshelf StatefulSet revision
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ kubeconfig }}"
+    api_version: apps/v1
+    kind: StatefulSet
+    namespace: "{{ audiobookshelf_namespace }}"
+    name: "{{ audiobookshelf_name }}"
+  register: audiobookshelf_statefulset
+  until:
+    - audiobookshelf_statefulset.resources | length == 1
+    - audiobookshelf_statefulset.resources[0].status.observedGeneration | default(0) | int >= audiobookshelf_statefulset.resources[0].metadata.generation | int
+    - audiobookshelf_statefulset.resources[0].status.readyReplicas | default(0) | int == 1
+    - audiobookshelf_statefulset.resources[0].status.updatedReplicas | default(0) | int == 1
+    - audiobookshelf_statefulset.resources[0].status.currentRevision | default('') | length > 0
+    - audiobookshelf_statefulset.resources[0].status.currentRevision | default('') == audiobookshelf_statefulset.resources[0].status.updateRevision | default('')
+  retries: "{{ ((audiobookshelf_wait_timeout | int) / 5) | round(0, 'ceil') | int }}"
+  delay: 5
+  when: not ansible_check_mode

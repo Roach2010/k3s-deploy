@@ -1,0 +1,214 @@
+---
+- name: Validate Audiobookshelf settings
+  ansible.builtin.assert:
+    that:
+      - audiobookshelf_version | length > 0
+      - audiobookshelf_version != 'latest'
+      - audiobookshelf_storage_class | length > 0
+      - audiobookshelf_hostname is match('^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$')
+      - not audiobookshelf_lan_only | bool or audiobookshelf_lan_cidrs | length > 0
+    fail_msg: Set a pinned image version, Synology iSCSI StorageClass, hostname, and LAN CIDRs when the UI is LAN-only.
+
+- name: Inspect eligible Audiobookshelf workers
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ kubeconfig }}"
+    api_version: v1
+    kind: Node
+    label_selectors:
+      - "!node-role.kubernetes.io/control-plane"
+      - "!node-role.kubernetes.io/master"
+      - "!node.kubernetes.io/exclude-from-external-load-balancers"
+  register: audiobookshelf_workers
+
+- name: Require an eligible worker
+  ansible.builtin.assert:
+    that: [audiobookshelf_workers.resources | length > 0]
+    fail_msg: Audiobookshelf requires at least one eligible worker node.
+
+- name: Inspect the Audiobookshelf iSCSI StorageClass
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ kubeconfig }}"
+    api_version: storage.k8s.io/v1
+    kind: StorageClass
+    name: "{{ audiobookshelf_storage_class }}"
+  register: audiobookshelf_storage
+
+- name: Require Synology iSCSI storage
+  ansible.builtin.assert:
+    that:
+      - audiobookshelf_storage.resources | length == 1
+      - audiobookshelf_storage.resources[0].provisioner == 'csi.san.synology.com'
+      - audiobookshelf_storage.resources[0].parameters.protocol | default('iscsi') == 'iscsi'
+    fail_msg: Run Synology CSI cluster bootstrap before deploying Audiobookshelf.
+
+- name: Inspect the Audiobookshelf NFS CSI driver
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ kubeconfig }}"
+    api_version: storage.k8s.io/v1
+    kind: CSIDriver
+    name: nfs.csi.k8s.io
+  register: audiobookshelf_nfs_driver
+  when: audiobookshelf_library_manage | bool
+
+- name: Require the NFS CSI driver and export settings
+  ansible.builtin.assert:
+    that:
+      - audiobookshelf_nfs_driver.resources | length == 1
+      - audiobookshelf_library_nfs_server | length > 0
+      - audiobookshelf_library_nfs_share is match('^/')
+    fail_msg: Set audiobookshelf_library_nfs_share in the encrypted inventory Vault to the intended absolute Synology export path and run the NFS CSI bootstrap role first.
+  when: audiobookshelf_library_manage | bool
+
+- name: Inspect the existing Audiobookshelf library PV
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ kubeconfig }}"
+    api_version: v1
+    kind: PersistentVolume
+    name: "{{ audiobookshelf_library_pv }}"
+  register: audiobookshelf_library_volume
+  when: audiobookshelf_library_manage | bool
+
+- name: Require manual replacement when the Audiobookshelf NFS source changes
+  ansible.builtin.assert:
+    that:
+      - audiobookshelf_library_volume.resources | length == 0 or
+        (audiobookshelf_library_volume.resources[0].spec.csi.driver | default('')) != 'nfs.csi.k8s.io' or
+        (audiobookshelf_library_volume.resources[0].spec.csi.volumeAttributes.server | default('')) == audiobookshelf_library_nfs_server and
+        (audiobookshelf_library_volume.resources[0].spec.csi.volumeAttributes.share | default('')) == audiobookshelf_library_nfs_share
+    fail_msg: >-
+      The existing Audiobookshelf library PV uses a different NFS source, and
+      Kubernetes makes that source immutable. Stop the Audiobookshelf StatefulSet,
+      delete its library PVC and old library PV, then rerun this playbook to create
+      them from the new Vault value. The NFS export itself is not deleted.
+  when: audiobookshelf_library_manage | bool
+
+- name: Inspect the Traefik IngressClass
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ kubeconfig }}"
+    api_version: networking.k8s.io/v1
+    kind: IngressClass
+    name: traefik
+  register: audiobookshelf_ingress_class
+
+- name: Require Traefik
+  ansible.builtin.assert:
+    that: [audiobookshelf_ingress_class.resources | length == 1]
+    fail_msg: Enable K3s Traefik before deploying Audiobookshelf.
+
+- name: Inspect Traefik middleware CRD
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ kubeconfig }}"
+    api_version: apiextensions.k8s.io/v1
+    kind: CustomResourceDefinition
+    name: middlewares.traefik.io
+  register: audiobookshelf_middleware_crd
+  when: audiobookshelf_lan_only | bool
+
+- name: Require the Traefik middleware CRD
+  ansible.builtin.assert:
+    that: [audiobookshelf_middleware_crd.resources | length == 1]
+    fail_msg: Traefik Middleware CRD is missing; install the cluster's Traefik CRDs first.
+  when: audiobookshelf_lan_only | bool
+
+- name: Inspect the Audiobookshelf ClusterIssuer
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ kubeconfig }}"
+    api_version: cert-manager.io/v1
+    kind: ClusterIssuer
+    name: "{{ audiobookshelf_cluster_issuer }}"
+  register: audiobookshelf_issuer
+
+- name: Require the Audiobookshelf ClusterIssuer
+  ansible.builtin.assert:
+    that: [audiobookshelf_issuer.resources | length == 1]
+    fail_msg: Run cert-manager and ClusterIssuer bootstrap before deploying Audiobookshelf.
+
+- name: Create the Audiobookshelf namespace
+  kubernetes.core.k8s:
+    kubeconfig: "{{ kubeconfig }}"
+    state: present
+    apply: true
+    definition:
+      apiVersion: v1
+      kind: Namespace
+      metadata:
+        name: "{{ audiobookshelf_namespace }}"
+
+- name: Inspect the Audiobookshelf data claim
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ kubeconfig }}"
+    api_version: v1
+    kind: PersistentVolumeClaim
+    namespace: "{{ audiobookshelf_namespace }}"
+    name: "{{ audiobookshelf_data_claim }}"
+  register: audiobookshelf_existing_claim
+
+- name: Inspect the pinned Audiobookshelf data PV
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ kubeconfig }}"
+    api_version: v1
+    kind: PersistentVolume
+    name: "{{ audiobookshelf_data_pv }}"
+  register: audiobookshelf_pinned_volume
+  when: audiobookshelf_data_pv | length > 0
+
+- name: Require the pinned Audiobookshelf PV to exist
+  ansible.builtin.assert:
+    that: [audiobookshelf_pinned_volume.resources | length == 1]
+    fail_msg: >-
+      Pinned PV {{ audiobookshelf_data_pv }} does not exist. The role will not
+      silently provision a replacement for Audiobookshelf data.
+  when: audiobookshelf_data_pv | length > 0
+
+- name: Validate the pinned Audiobookshelf PV
+  vars:
+    audiobookshelf_pinned_claim_ref: "{{ audiobookshelf_pinned_volume.resources[0].spec.claimRef | default({}, true) }}"
+  ansible.builtin.assert:
+    that:
+      - audiobookshelf_pinned_volume.resources[0].spec.storageClassName == audiobookshelf_storage_class
+      - audiobookshelf_pinned_claim_ref.name | default(audiobookshelf_data_claim) == audiobookshelf_data_claim
+      - audiobookshelf_pinned_claim_ref.namespace | default(audiobookshelf_namespace) == audiobookshelf_namespace
+    fail_msg: Pinned PV uses a different StorageClass or belongs to another claim.
+  when: audiobookshelf_data_pv | length > 0
+
+- name: Ensure the Audiobookshelf PV pin matches the existing claim
+  ansible.builtin.assert:
+    that:
+      - audiobookshelf_existing_claim.resources[0].spec.volumeName == audiobookshelf_data_pv
+    fail_msg: The existing Audiobookshelf claim is bound to another PV; retain its current pin or resolve the claim first.
+  when:
+    - audiobookshelf_data_pv | length > 0
+    - audiobookshelf_existing_claim.resources | length == 1
+    - audiobookshelf_existing_claim.resources[0].spec.volumeName | default('') | length > 0
+
+- name: Reattach a released Audiobookshelf data PV
+  kubernetes.core.k8s_json_patch:
+    kubeconfig: "{{ kubeconfig }}"
+    api_version: v1
+    kind: PersistentVolume
+    name: "{{ audiobookshelf_data_pv }}"
+    patch:
+      - op: add
+        path: /spec/claimRef
+        value:
+          namespace: "{{ audiobookshelf_namespace }}"
+          name: "{{ audiobookshelf_data_claim }}"
+  when:
+    - audiobookshelf_data_pv | length > 0
+    - audiobookshelf_pinned_volume.resources | length == 1
+    - audiobookshelf_pinned_volume.resources[0].status.phase | default('') == 'Released'
+
+- name: Create the Audiobookshelf iSCSI data claim
+  kubernetes.core.k8s:
+    kubeconfig: "{{ kubeconfig }}"
+    state: present
+    apply: true
+    template: data-pvc.yml.j2
+
+- name: Create the Audiobookshelf NFS library PV and PVC
+  kubernetes.core.k8s:
+    kubeconfig: "{{ kubeconfig }}"
+    state: present
+    apply: true
+    definition: "{{ lookup('template', 'library.yml.j2') | from_yaml_all | list }}"
+  when: audiobookshelf_library_manage | bool

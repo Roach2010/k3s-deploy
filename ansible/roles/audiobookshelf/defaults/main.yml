@@ -1,0 +1,40 @@
+---
+audiobookshelf_name: audiobookshelf
+audiobookshelf_namespace: audiobookshelf
+audiobookshelf_version: "2.39.0"
+audiobookshelf_image: ghcr.io/advplyr/audiobookshelf
+audiobookshelf_hostname: "audiobookshelf.{{ domain }}"
+audiobookshelf_cluster_issuer: letsencrypt-production
+audiobookshelf_port: 80
+audiobookshelf_timezone: Europe/London
+
+# Keep the SQLite database and metadata on this application's own Synology iSCSI LUN.
+audiobookshelf_storage_class: synology-iscsi-storage
+audiobookshelf_data_claim: audiobookshelf-data
+audiobookshelf_data_size: 10Gi
+# Set after the first deploy to reattach a retained PV after claim deletion.
+audiobookshelf_data_pv: ""
+audiobookshelf_wait_timeout: 300
+
+# The audio library is a separate, read-only NFS export by default.
+audiobookshelf_library_manage: true
+audiobookshelf_library_claim: audiobookshelf-library
+audiobookshelf_library_pv: audiobookshelf-library-nfs
+audiobookshelf_library_nfs_server: "{{ synology_csi_dsm_host }}"
+# Set this through the encrypted inventory/group_vars/all/vault.yml.
+audiobookshelf_library_nfs_share: ""
+audiobookshelf_library_capacity: 1Ti
+audiobookshelf_library_mount_options: [nfsvers=4.1]
+audiobookshelf_library_path: /audiobooks
+
+audiobookshelf_lan_cidrs:
+  - 192.168.30.0/24
+  - 192.168.60.0/24
+audiobookshelf_lan_only: true
+
+audiobookshelf_resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    memory: 1Gi

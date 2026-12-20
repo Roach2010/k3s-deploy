@@ -1,0 +1,52 @@
+---
+{% if audiobookshelf_lan_only | bool %}
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: lan-only
+  namespace: {{ audiobookshelf_namespace | to_json }}
+spec:
+  ipAllowList:
+    sourceRange:
+{% for cidr in audiobookshelf_lan_cidrs %}
+      - {{ cidr | to_json }}
+{% endfor %}
+---
+{% endif %}
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ audiobookshelf_name }}-tls
+  namespace: {{ audiobookshelf_namespace | to_json }}
+spec:
+  secretName: {{ audiobookshelf_name }}-tls
+  dnsNames: [{{ audiobookshelf_hostname | to_json }}]
+  issuerRef:
+    name: {{ audiobookshelf_cluster_issuer | to_json }}
+    kind: ClusterIssuer
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ audiobookshelf_name }}
+  namespace: {{ audiobookshelf_namespace | to_json }}
+{% if audiobookshelf_lan_only | bool %}
+  annotations:
+    traefik.ingress.kubernetes.io/router.middlewares: {{ (audiobookshelf_namespace ~ '-lan-only@kubernetescrd') | to_json }}
+{% endif %}
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts: [{{ audiobookshelf_hostname | to_json }}]
+      secretName: {{ audiobookshelf_name }}-tls
+  rules:
+    - host: {{ audiobookshelf_hostname | to_json }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ audiobookshelf_name }}
+                port:
+                  name: http

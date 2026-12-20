@@ -1,0 +1,7 @@
+---
+- name: Prepare Audiobookshelf storage and prerequisites
+  ansible.builtin.import_tasks: storage.yml
+  tags: [audiobookshelf_storage]
+
+- name: Deploy Audiobookshelf and its ingress
+  ansible.builtin.import_tasks: deploy.yml

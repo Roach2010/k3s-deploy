@@ -1,0 +1,36 @@
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: {{ audiobookshelf_library_pv | to_json }}
+spec:
+  capacity:
+    storage: {{ audiobookshelf_library_capacity | to_json }}
+  accessModes: [ReadWriteMany]
+  volumeMode: Filesystem
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef:
+    namespace: {{ audiobookshelf_namespace | to_json }}
+    name: {{ audiobookshelf_library_claim | to_json }}
+  mountOptions: {{ audiobookshelf_library_mount_options | to_json }}
+  csi:
+    driver: nfs.csi.k8s.io
+    volumeHandle: {{ audiobookshelf_library_pv | to_json }}
+    volumeAttributes:
+      server: {{ audiobookshelf_library_nfs_server | to_json }}
+      share: {{ audiobookshelf_library_nfs_share | to_json }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ audiobookshelf_library_claim | to_json }}
+  namespace: {{ audiobookshelf_namespace | to_json }}
+spec:
+  accessModes: [ReadWriteMany]
+  volumeMode: Filesystem
+  storageClassName: ""
+  volumeName: {{ audiobookshelf_library_pv | to_json }}
+  resources:
+    requests:
+      storage: {{ audiobookshelf_library_capacity | to_json }}
