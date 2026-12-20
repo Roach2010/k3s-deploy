@@ -78,7 +78,7 @@ echo "Loaded."
 step "Validating required variables"
 REQUIRED_VARS=(
   GOVC_URL GOVC_USERNAME GOVC_PASSWORD GOVC_INSECURE
-  DS_CLUSTER NETWORK VM_FOLDER DOMAIN_SUFFIX
+  DATASTORE NETWORK DOMAIN_SUFFIX
   SSH_PUBLIC_KEY_1 K3S_TOKEN KUBE_API_HOSTNAME K3S_VERSION
 )
 for v in "${REQUIRED_VARS[@]}"; do
@@ -187,39 +187,14 @@ CONFIG_ENCODING=base64
 CONFIG_ENCODED=$(base64 -w0 "${OUT_DIR}/${VM_NAME}.ign")
 echo "Ignition config ready: ${OUT_DIR}/${VM_NAME}.ign"
 
-# --- Pick a datastore from the cluster with the most free space ---------
-step "Selecting a datastore from cluster '${DS_CLUSTER}'"
-DS_CLUSTER_PATH=$(govc find / -type StoragePod -name "${DS_CLUSTER}")
-if [[ -z "${DS_CLUSTER_PATH}" ]]; then
-  echo "No StoragePod (datastore cluster) named '${DS_CLUSTER}' found."
-  echo "Available datastore clusters:"
-  govc find / -type StoragePod
+# --- Validate the datastore on standalone ESXi ---------------------------
+step "Checking standalone ESXi datastore '${DATASTORE}'"
+if ! govc datastore.info "${DATASTORE}" >/dev/null; then
+  echo "Could not access datastore '${DATASTORE}' on ${GOVC_URL}."
+  echo "Check DATASTORE and the ESXi account's permissions."
   exit 1
 fi
-
-# govc find -type Datastore -parent <StoragePod> does not reliably
-# enumerate datastore cluster members; govc ls on the container does.
-DATASTORES=$(govc ls "${DS_CLUSTER_PATH}")
-if [[ -z "${DATASTORES}" ]]; then
-  echo "StoragePod '${DS_CLUSTER_PATH}' returned no children via 'govc ls'."
-  exit 1
-fi
-
-mapfile -t DS_ARRAY <<< "${DATASTORES}"
-DS_JSON=$(govc datastore.info -json "${DS_ARRAY[@]}")
-BEST_NAME=$(echo "${DS_JSON}" | jq -r '
-    (.datastores // .Datastores)
-    | max_by(.summary.freeSpace // .Summary.FreeSpace)
-    | (.summary.name // .Summary.Name)
-  ')
-
-if [[ -z "${BEST_NAME}" || "${BEST_NAME}" == "null" ]]; then
-  echo "Could not determine free space for any datastore under ${DS_CLUSTER}"
-  exit 1
-fi
-
-DATASTORE=$(printf '%s\n' "${DS_ARRAY[@]}" | grep -F "/${BEST_NAME}")
-echo "Selected datastore: ${DATASTORE} (from cluster ${DS_CLUSTER})"
+echo "Using datastore '${DATASTORE}'."
 
 # --- Build the import spec (thin disks, network mapping) ----------------
 step "Building import spec (thin-provisioned disks, network mapped to '${NETWORK}')"
@@ -243,12 +218,15 @@ fi
 
 # --- Import the OVA -------------------------------------------------------
 step "Importing OVA as '${VM_NAME}' (this may take a few minutes)"
-govc import.ova \
+IMPORT_ARGS=(
   -ds "${DATASTORE}" \
   -name "${VM_NAME}" \
-  -options "${OPTIONS_FILE}" \
-  -folder "${VM_FOLDER}" \
-  "${FCOS_OVA}"
+  -options "${OPTIONS_FILE}"
+)
+if [[ -n "${VM_FOLDER:-}" ]]; then
+  IMPORT_ARGS+=( -folder "${VM_FOLDER}" )
+fi
+govc import.ova "${IMPORT_ARGS[@]}" "${FCOS_OVA}"
 echo "Import complete."
 
 # --- Resolve MAC address for a DHCP reservation --------------------------

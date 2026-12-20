@@ -45,7 +45,7 @@ mkdir -p "${OUT_DIR}"
 
 # --- Load and validate configuration ------------------------------------
 # Only what's needed to render Butane/Ignition and talk to govc - no
-# DS_CLUSTER/NETWORK/VM_FOLDER/FCOS_OVA, since nothing gets imported here.
+# DATASTORE/NETWORK/VM_FOLDER/FCOS_OVA, since nothing gets imported here.
 step "Loading configuration from ${ENV_FILE}"
 if [[ ! -f "${ENV_FILE}" ]]; then
   echo "Missing ${ENV_FILE}"
@@ -89,7 +89,7 @@ CONFIG_ENCODED=$(base64 -w0 "${OUT_DIR}/${VM_NAME}.ign")
 echo "Ignition config ready: ${OUT_DIR}/${VM_NAME}.ign"
 
 # --- Verify the target VM already exists ---------------------------------
-step "Verifying '${VM_NAME}' exists in vSphere"
+step "Verifying '${VM_NAME}' exists on standalone ESXi"
 if ! govc vm.info -json "${VM_NAME}" 2>/dev/null | jq -e '.virtualMachines | length > 0' > /dev/null; then
   echo "No VM named '${VM_NAME}' found. This script only injects into an"
   echo "already-existing VM - use deploy-worker.sh to import a new one."
