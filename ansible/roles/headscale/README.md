@@ -31,9 +31,9 @@ force-delete a pod on a partitioned node without ensuring the old writer is stop
 
 ## 2. DNS and External Access
 
-The default endpoint is `https://headscale.compvirt.com`, derived from `domain`.
+The default endpoint is `https://headscale.domain.com`, derived from `domain`.
 
-1. Create a public DNS record for `headscale.compvirt.com` pointing to your
+1. Create a public DNS record for `headscale.domain.com` pointing to your
    public IP. In Cloudflare, use **DNS only**, not the orange-cloud proxy.
    Cloudflare Proxy and Tunnel do not support Headscale's control protocol.
 2. Forward TCP 443 from the router to the worker-LAN address configured as
@@ -56,7 +56,7 @@ control endpoint. Metrics and the remote admin gRPC listener remain bound to
 loopback inside the Headscale container.
 
 Headplane runs as another container in the same pod and is available at
-`https://headscale.compvirt.com/admin/` through the existing NGINX proxy and
+`https://headscale.domain.com/admin/` through the existing NGINX proxy and
 TLS certificate. It adds no LoadBalancer address or public port. NGINX allows
 only `headscale_lan_cidrs` to access `/admin/`, `/api/v1/`, `/health/`,
 `/healthz/` and `/version/`. The root Headscale control endpoint remains public
@@ -98,26 +98,19 @@ headscale_service_ip: "<reserved-worker-lan-ip>"
 | `headplane_version` | `0.8.1` | Pinned Headplane image release. |
 | `headplane_cookie_secret` | Empty; required in Vault | 32-character key used to protect Headplane browser sessions. |
 
-The default policy allows personal devices owned by the **same Headscale user**
-to communicate. It does not grant cross-user access, tagged-device access,
-subnet routes, or exit-node use. Override `headscale_policy` when those are needed.
-
-Headscale coordinates Tailscale clients; deploying it does not automatically
-give remote clients access to the LAN or Kubernetes networks. That requires
-a separately configured subnet router and an appropriate policy.
+The default policy is intentionally minimal: untagged personal devices owned
+by the **same Headscale user** can communicate with each other on all ports.
+It grants no cross-user access, subnet routes, or exit-node use. Tagged devices
+do not match `autogroup:member` or `autogroup:self`. For a clean connectivity
+test, register two clients to the same user and use their `100.64.0.0/10`
+addresses directly; no subnet router or route approval is needed.
 
 ## 4. Flint 4 as a Headscale Subnet Router
-
-The first network to expose is the Homelab VLAN, `192.168.60.0/24`. The
-Headscale policy grants users `roach@` and `minij@` access to this subnet; it
-does not grant access to the other LAN ranges. Keep this grant narrow when
-adding users to the tailnet. Headscale route advertisement and route approval
-are separate from this policy grant.
 
 The Flint 4 supports Tailscale, but its documented web setup joins Tailscale's
 hosted control service and does not expose a custom Headscale server field.
 Joining this Headscale instance requires the Tailscale CLI and custom
-`--login-server=https://headscale.compvirt.com` configuration. Check the
+`--login-server=https://headscale.domain.com` configuration. Check the
 router firmware and Tailscale version before changing its configuration; the
 custom-server setup is outside the normal GL.iNet web workflow and may need
 reapplying after firmware or Tailscale changes.
@@ -144,7 +137,7 @@ hostname in UCI. Keep the one-time auth key out of UCI:
 
 ```sh
 uci -q delete tailscale.settings.extra_up_args
-uci add_list tailscale.settings.extra_up_args='--login-server=https://headscale.compvirt.com'
+uci add_list tailscale.settings.extra_up_args='--login-server=https://headscale.domaint.com'
 uci add_list tailscale.settings.extra_up_args='--hostname=nimda-gw-flint4'
 uci commit tailscale
 uci show tailscale | grep extra_up_args
@@ -161,7 +154,7 @@ read -r HEADSCALE_AUTH_KEY
 stty echo
 printf '\n'
 /usr/sbin/tailscale up --reset --accept-routes --accept-dns=false \\
-  --login-server=https://headscale.compvirt.com \\
+  --login-server=https://headscale.domain.com \\
   --hostname=nimda-gw-flint4 \\
   --auth-key="$HEADSCALE_AUTH_KEY" --force-reauth --timeout=30s
 unset HEADSCALE_AUTH_KEY
@@ -170,9 +163,9 @@ sleep 5
 tailscale status
 ```
 
-After the Flint appears online in Headscale, advertise only the Homelab VLAN.
-Persist the exact route as an extra `up` argument, restart the GL.iNet wrapper,
-and inspect the route before approving it:
+After the Flint appears online in Headscale, advertise the Homelab VLAN and the
+exit-node capability. Persist both as extra `up` arguments, restart the GL.iNet
+wrapper, and inspect the routes before approving them:
 
 ```sh
 uci -q del_list tailscale.settings.extra_up_args='--advertise-routes=192.168.60.0/24'
@@ -247,7 +240,7 @@ headplane_cookie_secret: "<paste-the-32-character-value>"
 ```
 
 Create an expiring Headscale API key and use it to sign in at
-`https://headscale.compvirt.com/admin/`:
+`https://headscale.domain.com/admin/`:
 
 ```bash
 kubectl exec -n headscale deployment/headscale -c headscale -- headscale apikeys create --expiration 90d
@@ -289,11 +282,11 @@ kubectl get ipaddresspool,l2advertisement -n metallb-system headscale
 kubectl logs -n headscale deployment/headscale
 kubectl logs -n headscale deployment/headscale -c https-proxy
 kubectl logs -n headscale deployment/headscale -c headplane
-curl --fail https://headscale.compvirt.com/health
+curl --fail https://headscale.domain.com/health
 ```
 
 Create an expiring Headscale API key and use it to sign in at
-`https://headscale.compvirt.com/admin/`:
+`https://headscale.domain.com/admin/`:
 
 ```bash
 kubectl exec -n headscale deployment/headscale -c headscale -- headscale apikeys create --expiration 90d
@@ -318,7 +311,7 @@ kubectl exec -n headscale deployment/headscale -- headscale users list
 On the client:
 
 ```bash
-sudo tailscale up --login-server https://headscale.compvirt.com
+sudo tailscale up --login-server https://headscale.domain.com
 ```
 
 Follow the displayed registration URL. Approve its Auth ID from the management

@@ -8,8 +8,10 @@ spec:
   accessModes: [ReadWriteOnce]
   volumeMode: Filesystem
   storageClassName: {{ headscale_storage_class | to_json }}
-{% if headscale_data_pv | length > 0 %}
-  volumeName: {{ headscale_data_pv | to_json }}
+{% set existing_volume = (headscale_existing_claim.resources | first | default({})).get('spec', {}).get('volumeName', '') %}
+{% set selected_volume = headscale_data_pv if headscale_data_pv | length > 0 else existing_volume %}
+{% if selected_volume | length > 0 %}
+  volumeName: {{ selected_volume | to_json }}
 {% endif %}
   resources:
     requests:
